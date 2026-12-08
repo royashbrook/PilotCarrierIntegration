@@ -69,7 +69,7 @@ function Select-PilotOrdersToProcess {
 }
 
 function Receive-PilotOrders {
-  param($Cfg, $Session, [int]$WindowDays = 0, [string]$PollId = $env:GITHUB_RUN_ID)
+  param($Cfg, $Session, [int]$WindowDays = 0, [string]$PollId = $env:GITHUB_RUN_ID, [int]$PollAttempt = $env:GITHUB_RUN_ATTEMPT)
 
   $window = Get-PilotOrderWindow $Cfg $WindowDays
   if ($window.exact) { Write-Log "Pilot window: $($window.start.ToString('o')) <= scheduled start < $($window.end.ToString('o'))" }
@@ -80,6 +80,8 @@ function Receive-PilotOrders {
     if (-not $PollId) { $PollId = [guid]::NewGuid().ToString('N') }
     $path = Join-Path $cacheDir 'first-intake/last-poll.json'
     $prior = if (Test-Path -LiteralPath $path) { Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable }
+    # A rerun can be older than the persisted poll. It must not confirm or replace it.
+    $repeat = $PollAttempt -gt 1 -or $prior.poll -eq $PollId
     $candidates = @{}
   }
   # an order file is kept keep_days (7 by default) after its last update, read from the file itself:
@@ -120,6 +122,7 @@ function Receive-PilotOrders {
     }
     $reason = [string](Get-PilotOrderSkipReason $record $include $window)
     if ($reason) { Skip-PilotOrder $cacheDir $record.dispatchOrderId $reason $record; $skipped++; continue }
+    if ($confirm -and $repeat) { Write-Log "Waiting: $($record.dispatchOrderId), a rerun is not a new intake poll"; continue }
     $open.Add($record)
   }
   $intake = if ($confirm) { 'eligible for first intake' } else { 'to stage' }
@@ -140,7 +143,7 @@ function Receive-PilotOrders {
       if ($candidates.ContainsKey($id)) { throw "Duplicate Pilot order $id in a single poll." }
       $hash = Get-PilotRecordHash ($order | Select-Object * -ExcludeProperty raw,references)
       $candidates[$id] = $hash
-      if (-not $prior -or $prior.poll -eq $PollId -or $prior.orders[$id] -ne $hash) {
+      if (-not $prior -or $prior.orders[$id] -ne $hash) {
         Write-Log "Waiting: $id, first intake needs another matching poll"
         continue
       }
@@ -155,7 +158,7 @@ function Receive-PilotOrders {
       Update-PilotStagedOrder $cacheDir $item.cached $item.record $_.Exception.Message
     }
   }
-  if ($confirm) {
+  if ($confirm -and -not $repeat) {
     # Replace the whole observation so absent or ineligible orders lose their match.
     $null = New-Item -ItemType Directory -Force (Split-Path $path)
     @{poll=$PollId;orders=$candidates} | ConvertTo-Json -Compress | Set-Content -LiteralPath "$path.tmp"

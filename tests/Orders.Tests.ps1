@@ -462,7 +462,7 @@ Describe 'poll window and filtering' {
         function Get-PilotOrder { (Get-Content "$root/tests/fixtures/pilot-order.json" -Raw | ConvertFrom-Json)[0] }
         function Get-PilotReferenceData { @{terminals=@{};locations=@{};contracts=@{}} }
         function Write-Log { }
-        @(Receive-PilotOrders $cfg ([pscustomobject]@{}) 30 $id).Count
+        @(Receive-PilotOrders $cfg ([pscustomobject]@{}) 30 $id 1).Count
       } $root $cache $id
     }
     $root = Split-Path $PSScriptRoot
@@ -484,24 +484,28 @@ Describe 'poll window and filtering' {
     Mock Get-PilotOrder -ModuleName PilotCarrierIntegration { if ($candidate) { $candidate } }
     Mock Get-PilotReferenceData -ModuleName PilotCarrierIntegration { $references }
     Mock Write-Log -ModuleName PilotCarrierIntegration
-    @(Receive-PilotOrders $settings $session 30 '1').Count | Should -Be 0
-    @(Receive-PilotOrders $settings $session 30 '1').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '1' 1).Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '1' 1).Count | Should -Be 0
     $candidate.dispatchOrderItems[0].gallons = 6900
-    @(Receive-PilotOrders $settings $session 30 '2').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '2' 1).Count | Should -Be 0
+    $snapshot = Join-Path (Get-PilotOrderCacheDir $settings) 'first-intake/last-poll.json'
+    $beforeRetry = (Get-FileHash $snapshot).Hash
+    @(Receive-PilotOrders $settings $session 30 '1' 2).Count | Should -Be 0
+    (Get-FileHash $snapshot).Hash | Should -Be $beforeRetry
     $candidate | Add-Member lastUpdatedDateTime '2026-12-07T12:00:01' -Force
-    @(Receive-PilotOrders $settings $session 30 '3').Count | Should -Be 1
+    @(Receive-PilotOrders $settings $session 30 '3' 1).Count | Should -Be 1
     $saved = $candidate; $candidate = $null
-    @(Receive-PilotOrders $settings $session 30 '4').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '4' 1).Count | Should -Be 0
     $candidate = $saved
-    @(Receive-PilotOrders $settings $session 30 '5').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '5' 1).Count | Should -Be 0
     $candidate.dispatchOrderStatusTypeId = 4
-    @(Receive-PilotOrders $settings $session 30 '6').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '6' 1).Count | Should -Be 0
     $candidate.dispatchOrderStatusTypeId = 2
-    @(Receive-PilotOrders $settings $session 30 '7').Count | Should -Be 0
-    @(Receive-PilotOrders $settings $session 30 '8').Count | Should -Be 1
+    @(Receive-PilotOrders $settings $session 30 '7' 1).Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '8' 1).Count | Should -Be 1
     Set-PilotOrderCache (Get-PilotOrderCacheDir $settings) $candidate.dispatchOrderId 'staged' '123' $candidate $references
     $candidate.dispatchOrderItems[0].gallons = 7000
-    @(Receive-PilotOrders $settings $session 30 '9').Count | Should -Be 1
+    @(Receive-PilotOrders $settings $session 30 '9' 2).Count | Should -Be 1
   }
   It 'refuses a one-day window that can drop straddling loads' {
     { Receive-PilotOrders ([pscustomobject]@{}) $session 1 } | Should -Throw
