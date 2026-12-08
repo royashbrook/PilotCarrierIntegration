@@ -199,6 +199,20 @@ Describe 'a BOL run through DataAgent' {
 }
 
 Describe 'sending one completion' {
+  It 'logs only a single valid request ID for a server error' -TestCases @(
+    @{ Code = 500; Id = '76543210-0000-4000-8000-000000000001'; Expected = 'failure (request ID: 76543210-0000-4000-8000-000000000001)' },
+    @{ Code = 500; Id = 'not a trace identifier'; Expected = 'failure' },
+    @{ Code = 500; Id = $null; Expected = 'failure' },
+    @{ Code = 400; Id = '76543210-0000-4000-8000-000000000001'; Expected = 'failure' }
+  ) {
+    param($Code, $Id, $Expected)
+    $response = [Net.Http.HttpResponseMessage]::new($Code)
+    try {
+      $response.Content = [Net.Http.StringContent]::new('{"status":"error","data":{"error":"Internal Server Error","event":{"body":"must not be logged"}}}')
+      if ($Id) { $response.Headers.Add('x-amzn-RequestId', $Id) }
+      (& (Get-Module PilotCarrierIntegration) { param($r) Format-PilotBolFailure 'failure' $r } $response) | Should -BeExactly $Expected
+    } finally { $response.Dispose() }
+  }
   BeforeAll {
     $batch = [pscustomobject]@{ dispatchOrderId = 12024244; payload = @([pscustomobject]@{ dispatchOrderId = 12024244; dispatchOrderItemId = 12690003 }) }
     $session = [pscustomobject]@{ BaseUrl = 'https://pilot.example' }

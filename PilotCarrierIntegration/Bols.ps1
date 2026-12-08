@@ -210,8 +210,17 @@ function Save-PilotBolPlan {
   } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Options.Path
 }
 
-# DataAgent destination: stage every ready order as pending, post them in parallel, then move the cursor. an order Pilot does not
-# finish, or that could not reach Pilot, stays pending and goes again next run; the run stays green, like gravitate
+function Format-PilotBolFailure($Message, $Response) {
+  $ids = $null
+  $id = [guid]::Empty
+  if ([int]$Response.StatusCode -ge 500 -and $Response.Headers.TryGetValues('x-amzn-RequestId', [ref]$ids) -and
+      @($ids).Count -eq 1 -and [guid]::TryParseExact([string]@($ids)[0], 'D', [ref]$id)) {
+    return "$Message (request ID: $id)"
+  }
+  $Message
+}
+
+# Stage before posting. Unconfirmed orders stay pending for the next run.
 function Send-PilotBolPlan {
   param([string]$Path, [hashtable]$Options)
   $plan = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
@@ -243,15 +252,16 @@ function Send-PilotBolPlan {
         $outcome = & (Import-Module $using:module -PassThru) { param($b, $s) Send-PilotBol -Batch $b -Session $s } $batch $using:session
         [pscustomobject]@{ batch = $batch; outcome = $outcome; error = $null }
       } catch {
-        [pscustomobject]@{ batch = $batch; outcome = $null; error = $_.Exception.Message }
+        [pscustomobject]@{ batch = $batch; outcome = $null; error = $_.Exception.Message; response = $_.Exception.Response }
       }
     } -ThrottleLimit $throttle) }
     foreach ($result in $results) {
       $label = "TMW $($result.batch.tmwOrderId), Pilot $($result.batch.dispatchOrderId), BOL $(@($result.batch.payload.billOfLadingNumber) -join ',')"
       $entry = $staged["$($result.batch.dispatchOrderId)"]
       if ($result.error) {
-        $entry.pilot = "not reached: $($result.error)"
-        Write-Log "Failed : $label`: $($result.error)"
+        $failure = Format-PilotBolFailure $result.error $result.response
+        $entry.pilot = "not reached: $failure"
+        Write-Log "Failed : $label`: $failure"
       } elseif (-not $result.outcome.done) {
         $entry.pilot = $result.outcome.note
         Write-Log "Not done: $label`: $($result.outcome.note)"
