@@ -108,6 +108,7 @@ The TMW archive, SQL and parameters are byte for byte the 0.7.10 output on the p
 Pilot carrier orders -> translate -> stage each one in TMW DataExchange at EDI state 10, for people
 to accept or reject in TMW.
 
+- Optional `"confirm_first_intake": true` under `poll` waits for the same translated new order in two consecutive eligible polls before staging. An edit, absence, or ineligible poll restarts confirmation. A retry of the same GitHub run is not a second poll. Already-staged orders take the normal update path immediately. Requires a persistent order cache; off by default.
 - Orders are read over a rolling window starting `poll.lookback_days` before today (0 by default) and
   running `poll.window_days` (30 by default, at least 2; Pilot reads at most 30). Pilot's read
   has no status filter, so one filter runs on every order it returns. Only Scheduled (`2`) orders can stage;

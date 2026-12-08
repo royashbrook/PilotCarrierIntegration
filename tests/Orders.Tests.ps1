@@ -449,6 +449,64 @@ Describe 'exact configured polling window' {
 }
 
 Describe 'poll window and filtering' {
+  It 'confirms the cached order in a fresh process on the next poll' {
+    $poll = {
+      param($root,$cache,$id)
+      $ErrorActionPreference = 'Stop'
+      $module = Import-Module "$root/PilotCarrierIntegration/PilotCarrierIntegration.psd1" -PassThru
+      & $module {
+        param($root,$cache,$id)
+        $cfg = Get-Content "$root/tests/fixtures/order-settings.json" -Raw | ConvertFrom-Json
+        $cfg | Add-Member directory $cache -Force
+        $cfg.poll | Add-Member confirm_first_intake $true
+        function Get-PilotOrder { (Get-Content "$root/tests/fixtures/pilot-order.json" -Raw | ConvertFrom-Json)[0] }
+        function Get-PilotReferenceData { @{terminals=@{};locations=@{};contracts=@{}} }
+        function Write-Log { }
+        @(Receive-PilotOrders $cfg ([pscustomobject]@{}) 30 $id 1).Count
+      } $root $cache $id
+    }
+    $root = Split-Path $PSScriptRoot
+    $cache = Join-Path $TestDrive 'fresh-process'
+    foreach ($id in 1..3) {
+      $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command $poll -Args $root,$cache,$id
+      $LASTEXITCODE | Should -Be 0
+      [int]$result | Should -Be ([int]($id -gt 1))
+    }
+    foreach ($stop in $canonical.stops) {
+      @($stop.psobject.Properties.Name)[-3..-1] | Should -Be @('earliest','latest','freight')
+    }
+  }
+  It 'requires consecutive matching eligible polls only for first intake' {
+    $candidate = $rawOrder | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $settings = $cfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $settings | Add-Member directory (Join-Path $TestDrive 'confirm') -Force
+    $settings.poll | Add-Member confirm_first_intake $true
+    Mock Get-PilotOrder -ModuleName PilotCarrierIntegration { if ($candidate) { $candidate } }
+    Mock Get-PilotReferenceData -ModuleName PilotCarrierIntegration { $references }
+    Mock Write-Log -ModuleName PilotCarrierIntegration
+    @(Receive-PilotOrders $settings $session 30 '1' 1).Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '1' 1).Count | Should -Be 0
+    $candidate.dispatchOrderItems[0].gallons = 6900
+    @(Receive-PilotOrders $settings $session 30 '2' 1).Count | Should -Be 0
+    $snapshot = Join-Path (Get-PilotOrderCacheDir $settings) 'first-intake/last-poll.json'
+    $beforeRetry = (Get-FileHash $snapshot).Hash
+    @(Receive-PilotOrders $settings $session 30 '1' 2).Count | Should -Be 0
+    (Get-FileHash $snapshot).Hash | Should -Be $beforeRetry
+    $candidate | Add-Member lastUpdatedDateTime '2026-12-07T12:00:01' -Force
+    @(Receive-PilotOrders $settings $session 30 '3' 1).Count | Should -Be 1
+    $saved = $candidate; $candidate = $null
+    @(Receive-PilotOrders $settings $session 30 '4' 1).Count | Should -Be 0
+    $candidate = $saved
+    @(Receive-PilotOrders $settings $session 30 '5' 1).Count | Should -Be 0
+    $candidate.dispatchOrderStatusTypeId = 4
+    @(Receive-PilotOrders $settings $session 30 '6' 1).Count | Should -Be 0
+    $candidate.dispatchOrderStatusTypeId = 2
+    @(Receive-PilotOrders $settings $session 30 '7' 1).Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '8' 1).Count | Should -Be 1
+    Set-PilotOrderCache (Get-PilotOrderCacheDir $settings) $candidate.dispatchOrderId 'staged' '123' $candidate $references
+    $candidate.dispatchOrderItems[0].gallons = 7000
+    @(Receive-PilotOrders $settings $session 30 '9' 2).Count | Should -Be 1
+  }
   It 'refuses a one-day window that can drop straddling loads' {
     { Receive-PilotOrders ([pscustomobject]@{}) $session 1 } | Should -Throw
   }
