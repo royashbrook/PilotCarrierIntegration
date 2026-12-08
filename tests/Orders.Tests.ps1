@@ -449,6 +449,33 @@ Describe 'exact configured polling window' {
 }
 
 Describe 'poll window and filtering' {
+  It 'confirms the cached order in a fresh process on the next poll' {
+    $poll = {
+      param($root,$cache,$id)
+      $ErrorActionPreference = 'Stop'
+      $module = Import-Module "$root/PilotCarrierIntegration/PilotCarrierIntegration.psd1" -PassThru
+      & $module {
+        param($root,$cache,$id)
+        $cfg = Get-Content "$root/tests/fixtures/order-settings.json" -Raw | ConvertFrom-Json
+        $cfg | Add-Member directory $cache -Force
+        $cfg.poll | Add-Member confirm_first_intake $true
+        function Get-PilotOrder { (Get-Content "$root/tests/fixtures/pilot-order.json" -Raw | ConvertFrom-Json)[0] }
+        function Get-PilotReferenceData { @{terminals=@{};locations=@{};contracts=@{}} }
+        function Write-Log { }
+        @(Receive-PilotOrders $cfg ([pscustomobject]@{}) 30 $id).Count
+      } $root $cache $id
+    }
+    $root = Split-Path $PSScriptRoot
+    $cache = Join-Path $TestDrive 'fresh-process'
+    foreach ($id in 1..3) {
+      $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command $poll -Args $root,$cache,$id
+      $LASTEXITCODE | Should -Be 0
+      [int]$result | Should -Be ([int]($id -gt 1))
+    }
+    foreach ($stop in $canonical.stops) {
+      @($stop.psobject.Properties.Name)[-3..-1] | Should -Be @('earliest','latest','freight')
+    }
+  }
   It 'requires consecutive matching eligible polls only for first intake' {
     $candidate = $rawOrder | ConvertTo-Json -Depth 20 | ConvertFrom-Json
     $settings = $cfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json

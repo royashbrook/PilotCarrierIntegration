@@ -80,17 +80,17 @@ function ConvertFrom-PilotOrder {
       $stop = Complete-PilotAddress (New-PilotMapObject $scope $context)
       $key = '{0}|{1}' -f $stop.type, $stop.locationCode
       if (-not $stops.Contains($key)) {
-        $stops[$key] = $stop | Add-Member -PassThru -NotePropertyMembers @{ earliest = $order.deliveryWindowStart; latest = $order.deliveryWindowEnd; freight = [Collections.Generic.List[object]]::new() }
+        $stops[$key] = $stop | Add-Member -PassThru -NotePropertyMembers ([ordered]@{ earliest = $order.deliveryWindowStart; latest = $order.deliveryWindowEnd; freight = [Collections.Generic.List[object]]::new() })
       }
       $stops[$key].freight.Add($freight)
     }
   }
 
-  $order | Add-Member -PassThru -NotePropertyMembers @{
+  $order | Add-Member -PassThru -NotePropertyMembers ([ordered]@{
     stops = @($stops.Values | Where-Object type -eq 'PU') + @($stops.Values | Where-Object type -eq 'DR')
     raw = $Record
     references = [pscustomobject]$used
-  }
+  })
 }
 
 # why a Pilot order is not staged this run, every reason joined, or nothing for a good load. the map's
