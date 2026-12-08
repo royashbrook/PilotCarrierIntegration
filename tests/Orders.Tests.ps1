@@ -449,6 +449,33 @@ Describe 'exact configured polling window' {
 }
 
 Describe 'poll window and filtering' {
+  It 'requires consecutive matching eligible polls only for first intake' {
+    $candidate = $rawOrder | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $settings = $cfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $settings | Add-Member directory (Join-Path $TestDrive 'confirm') -Force
+    $settings.poll | Add-Member confirm_first_intake $true
+    Mock Get-PilotOrder -ModuleName PilotCarrierIntegration { if ($candidate) { $candidate } }
+    Mock Get-PilotReferenceData -ModuleName PilotCarrierIntegration { $references }
+    Mock Write-Log -ModuleName PilotCarrierIntegration
+    @(Receive-PilotOrders $settings $session 30 '1').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '1').Count | Should -Be 0
+    $candidate.dispatchOrderItems[0].gallons = 6900
+    @(Receive-PilotOrders $settings $session 30 '2').Count | Should -Be 0
+    $candidate | Add-Member lastUpdatedDateTime '2026-12-07T12:00:01' -Force
+    @(Receive-PilotOrders $settings $session 30 '3').Count | Should -Be 1
+    $saved = $candidate; $candidate = $null
+    @(Receive-PilotOrders $settings $session 30 '4').Count | Should -Be 0
+    $candidate = $saved
+    @(Receive-PilotOrders $settings $session 30 '5').Count | Should -Be 0
+    $candidate.dispatchOrderStatusTypeId = 4
+    @(Receive-PilotOrders $settings $session 30 '6').Count | Should -Be 0
+    $candidate.dispatchOrderStatusTypeId = 2
+    @(Receive-PilotOrders $settings $session 30 '7').Count | Should -Be 0
+    @(Receive-PilotOrders $settings $session 30 '8').Count | Should -Be 1
+    Set-PilotOrderCache (Get-PilotOrderCacheDir $settings) $candidate.dispatchOrderId 'staged' '123' $candidate $references
+    $candidate.dispatchOrderItems[0].gallons = 7000
+    @(Receive-PilotOrders $settings $session 30 '9').Count | Should -Be 1
+  }
   It 'refuses a one-day window that can drop straddling loads' {
     { Receive-PilotOrders ([pscustomobject]@{}) $session 1 } | Should -Throw
   }
