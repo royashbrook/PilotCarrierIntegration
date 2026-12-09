@@ -369,11 +369,13 @@ function New-TmwOrderCommand {
 
   $sql = [System.Collections.Generic.List[string]]::new()
   $orderByArg = '@billto'
+  $ownedScope = ''
   $rev2Set = ''
   if ($Route) {
     $parameters.Add((New-TmwParameter '@orderby' 'VarChar' 8 ([string](Get-TmwValue $Cfg 'create' 'billto' ''))))
     $parameters.Add((New-TmwParameter '@rev2' 'VarChar' 6 $Route.rev2))
     $orderByArg = '@orderby'
+    $ownedScope = " and o.ord_order_source='EDI' and o.ord_bookedby='DX'"
     $rev2Set = ', ord_revtype2 = @rev2'
   }
   $sql.AddRange([string[]]@(
@@ -391,8 +393,8 @@ function New-TmwOrderCommand {
     "  declare @lock_result int, @lock_resource nvarchar(255) = 'pilot-order:' + @pilot_id; exec @lock_result = sys.sp_getapplock @Resource = @lock_resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;"
     "  if @lock_result < 0 throw 50005, 'could not acquire Pilot order lock', 1;"
     '  declare @existing_hdr int = null, @existing_archive bigint = null, @existing_source_name varchar(255) = null;'
-    "  declare @existing_order_count int = (select count(distinct o.ord_hdrnumber) from dbo.orderheader o where o.ord_editradingpartner = @partner and (exists (select 1 from dbo.referencenumber r where r.ref_tablekey = o.ord_hdrnumber and r.ref_table = 'orderheader' and r.ref_type = 'PO' and r.ref_number = @pilot_id) or (o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id)));"
-    if (-not $Route) { "  if @existing_order_count > 1 throw 50016, 'duplicate TMW orders exist for Pilot order ID', 1;" }
+    "  declare @existing_order_count int = (select count(distinct o.ord_hdrnumber) from dbo.orderheader o where o.ord_editradingpartner = @partner$ownedScope and (exists (select 1 from dbo.referencenumber r where r.ref_tablekey = o.ord_hdrnumber and r.ref_table = 'orderheader' and r.ref_type = 'PO' and r.ref_number = @pilot_id) or (o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id)));"
+    "  if @existing_order_count > 1 throw 50016, 'duplicate TMW orders exist for Pilot order ID', 1;"
     "  select top (1) @existing_hdr = o.ord_hdrnumber from dbo.orderheader o where o.ord_editradingpartner = @partner and (exists (select 1 from dbo.referencenumber r where r.ref_tablekey = o.ord_hdrnumber and r.ref_table = 'orderheader' and r.ref_type = 'PO' and r.ref_number = @pilot_id) or (o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id));"
     "  declare @existing_archive_count int = (select count(1) from dbo.dx_Archive_header where dx_importid = 'dx_204' and dx_trpid = @partner and (dx_sourcename = @source_prefix or left(dx_sourcename, len(@source_prefix) + 1) = @source_prefix + '.'));"
     "  select top (1) @existing_archive = dx_Archive_header_id, @existing_source_name = dx_sourcename from dbo.dx_Archive_header where dx_importid = 'dx_204' and dx_trpid = @partner and (dx_sourcename = @source_prefix or left(dx_sourcename, len(@source_prefix) + 1) = @source_prefix + '.') order by dx_Archive_header_id desc;"
@@ -400,7 +402,7 @@ function New-TmwOrderCommand {
       "  if @existing_archive is not null select @existing_hdr = dx_orderhdrnumber from dbo.dx_Archive_header where dx_Archive_header_id = @existing_archive;"
       "  if @existing_archive is null and @existing_hdr is not null"
       "  begin"
-      "    if exists (select 1 from dbo.orderheader o where o.ord_editradingpartner=@partner and o.ord_order_source='EDI' and o.ord_bookedby='DX' and ((o.ord_reftype='PO' and o.ord_refnum=@pilot_id) or exists(select 1 from dbo.referencenumber r where r.ref_table='orderheader' and r.ref_tablekey=o.ord_hdrnumber and r.ref_type='PO' and r.ref_number=@pilot_id))) throw 50006,'EDI order without archive: verify manually',1;"
+      "    if @existing_order_count > 0 throw 50006,'EDI order without archive: verify manually',1;"
       "    set @existing_hdr = null;"
       "  end;"
       "  if @existing_archive is not null and not exists (select 1 from dbo.orderheader o where o.ord_hdrnumber=@existing_hdr and o.ord_editradingpartner=@partner and ((o.ord_reftype='PO' and o.ord_refnum=@pilot_id) or exists(select 1 from dbo.referencenumber r where r.ref_table='orderheader' and r.ref_tablekey=o.ord_hdrnumber and r.ref_type='PO' and r.ref_number=@pilot_id))) throw 50029,'Pilot archive identity mismatch',1;"
