@@ -151,8 +151,48 @@ function Assert-TmwOrder {
   }
 }
 
+function Get-TmwDeliveryRoute {
+  param($PilotOrder, $Connection, $Transaction)
+  if ($Connection.Database -cne 'TMW_Test') { throw 'Consignee routing is QA only.' }
+  $routes = @(foreach ($stop in $PilotOrder.stops) {
+    if ($stop.type -ne 'DR') { continue }
+    $cmd = $Connection.CreateCommand()
+    try {
+      $cmd.Transaction = $Transaction
+      $cmd.CommandText = @'
+select billto = rtrim(b.cmp_id), rev1 = rtrim(c.cmp_revtype1), rev2 = rtrim(c.cmp_revtype2)
+from dbo.company c
+join dbo.city t on t.cty_code = c.cmp_city
+left join dbo.company b on b.cmp_id = c.cmp_defaultbillto and b.cmp_billto = 'Y' and b.cmp_active = 'Y'
+where db_name() = 'TMW_Test' and c.cmp_consingee = 'Y' and c.cmp_active = 'Y'
+  and c.cmp_address1 = @street and t.cty_name = @city
+  and coalesce(nullif(rtrim(c.cmp_state), ''), t.cty_state) = @state and c.cmp_zip = @zip
+  and @street <> '' and @city <> '' and @state <> '' and @zip <> ''
+'@
+      foreach ($p in @{street=$stop.address1;city=$stop.city;state=$stop.state;zip=$stop.zip}.GetEnumerator()) {
+        [void]$cmd.Parameters.AddWithValue("@$($p.Key)", [string]$p.Value)
+      }
+      $r = $cmd.ExecuteReader()
+      try {
+        $site = $null
+        if ($r.Read()) {
+          $site = @{billto=[string]$r['billto'];rev1=[string]$r['rev1'];rev2=[string]$r['rev2']}
+          if ($r.Read()) { $site = $null }
+        }
+        if ($site) { $site } else { @{billto='';rev1='';rev2=''} }
+      } finally { $r.Dispose() }
+    } finally { $cmd.Dispose() }
+  })
+  $result = @{billto='UNKNOWN';rev1='UNK';rev2='UNK'}
+  foreach ($key in 'billto','rev1','rev2') {
+    $values = @($routes | ForEach-Object { $_[$key] } | Sort-Object -Unique)
+    if ($values.Count -eq 1 -and $values[0]) { $result[$key] = $values[0] }
+  }
+  $result
+}
+
 function New-DxArchivePlan {
-  param([Parameter(Mandatory)]$PilotOrder, $Cfg, [datetime]$Now = (Get-Date))
+  param([Parameter(Mandatory)]$PilotOrder, $Cfg, [datetime]$Now = (Get-Date), $Route)
   Assert-TmwOrder $PilotOrder $Cfg
   $partner = [string](Get-TmwValue $Cfg 'create' 'partner' 'PILOT')
   $division = [string](Get-TmwValue $Cfg 'create' 'division' '')
@@ -161,6 +201,7 @@ function New-DxArchivePlan {
     [string](Get-TmwValue $Cfg 'create' 'billto' '')
   }
   $id = [string]$PilotOrder.pilotOrderId
+  if ($Route) { $billto = $Route.billto; $division = $Route.rev1 }
   if (-not $division -or $division.Length -gt 6) { throw 'TMW division is required and must fit varchar(6).' }
   if (-not $scac -or $scac.Length -gt 8) { throw 'TMW SCAC is required and must fit varchar(8).' }
   $stops = @($PilotOrder.stops)
@@ -176,6 +217,7 @@ function New-DxArchivePlan {
     @{ type = 'EDI'; value = 'YES' }
     @{ type = 'SCA'; value = $scac }
     @{ type = '_R1'; value = $division }
+    @{ type = '_R2'; value = $Route.rev2 }
     @{ type = 'PO'; value = $id }
     @{ type = 'PO'; value = $script:OrderNumberToken }
     @{ type = 'SO'; value = $PilotOrder.pilotSourceOrderId }
@@ -296,9 +338,9 @@ function Get-DxArchiveDetailSql {
 }
 
 function New-TmwOrderCommand {
-  param([Parameter(Mandatory)]$PilotOrder, $Cfg, [switch]$Commit, [datetime]$Now = (Get-Date))
+  param([Parameter(Mandatory)]$PilotOrder, $Cfg, [switch]$Commit, [datetime]$Now = (Get-Date), $Route)
   Assert-TmwOrder $PilotOrder $Cfg
-  $plan = New-DxArchivePlan $PilotOrder $Cfg $Now
+  $plan = New-DxArchivePlan $PilotOrder $Cfg $Now $Route
   $id = [string]$PilotOrder.pilotOrderId
   $deliveryStart = [datetime]$PilotOrder.deliveryWindowStart
   $deliveryEnd = [datetime]$PilotOrder.deliveryWindowEnd
@@ -306,6 +348,7 @@ function New-TmwOrderCommand {
   if ($remark.Length -gt 254) { throw "Pilot order $id remark must fit TMW varchar(254)." }
   $expectedDatabase = [string](Get-TmwValue $Cfg 'tmw' 'expected_database' '')
   if (-not $expectedDatabase) { throw 'tmw.expected_database is required.' }
+  if ($Route -and $expectedDatabase -cne 'TMW_Test') { throw 'Consignee routing is QA only.' }
 
   $parameters = [System.Collections.Generic.List[object]]::new()
   foreach ($p in @(
@@ -325,6 +368,14 @@ function New-TmwOrderCommand {
   )) { [void]$parameters.Add($p) }
 
   $sql = [System.Collections.Generic.List[string]]::new()
+  $orderByArg = '@billto'
+  $rev2Set = ''
+  if ($Route) {
+    $parameters.Add((New-TmwParameter '@orderby' 'VarChar' 8 ([string](Get-TmwValue $Cfg 'create' 'billto' ''))))
+    $parameters.Add((New-TmwParameter '@rev2' 'VarChar' 6 $Route.rev2))
+    $orderByArg = '@orderby'
+    $rev2Set = ', ord_revtype2 = @rev2'
+  }
   $sql.AddRange([string[]]@(
     'set transaction isolation level read committed;'
     'set deadlock_priority -5;'
@@ -341,10 +392,16 @@ function New-TmwOrderCommand {
     "  if @lock_result < 0 throw 50005, 'could not acquire Pilot order lock', 1;"
     '  declare @existing_hdr int = null, @existing_archive bigint = null, @existing_source_name varchar(255) = null;'
     "  declare @existing_order_count int = (select count(distinct o.ord_hdrnumber) from dbo.orderheader o where o.ord_editradingpartner = @partner and (exists (select 1 from dbo.referencenumber r where r.ref_tablekey = o.ord_hdrnumber and r.ref_table = 'orderheader' and r.ref_type = 'PO' and r.ref_number = @pilot_id) or (o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id)));"
-    "  if @existing_order_count > 1 throw 50016, 'duplicate TMW orders exist for Pilot order ID', 1;"
+    if (-not $Route) { "  if @existing_order_count > 1 throw 50016, 'duplicate TMW orders exist for Pilot order ID', 1;" }
     "  select top (1) @existing_hdr = o.ord_hdrnumber from dbo.orderheader o where o.ord_editradingpartner = @partner and (exists (select 1 from dbo.referencenumber r where r.ref_tablekey = o.ord_hdrnumber and r.ref_table = 'orderheader' and r.ref_type = 'PO' and r.ref_number = @pilot_id) or (o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id));"
     "  declare @existing_archive_count int = (select count(1) from dbo.dx_Archive_header where dx_importid = 'dx_204' and dx_trpid = @partner and (dx_sourcename = @source_prefix or left(dx_sourcename, len(@source_prefix) + 1) = @source_prefix + '.'));"
     "  select top (1) @existing_archive = dx_Archive_header_id, @existing_source_name = dx_sourcename from dbo.dx_Archive_header where dx_importid = 'dx_204' and dx_trpid = @partner and (dx_sourcename = @source_prefix or left(dx_sourcename, len(@source_prefix) + 1) = @source_prefix + '.') order by dx_Archive_header_id desc;"
+    if ($Route) {
+      "  if @existing_archive is not null select @existing_hdr = dx_orderhdrnumber from dbo.dx_Archive_header where dx_Archive_header_id = @existing_archive;"
+      "  if @existing_archive is null and @existing_hdr is not null throw 50006,'partner order without archive: verify manually',1;"
+      "  if @existing_archive is not null and not exists (select 1 from dbo.orderheader o where o.ord_hdrnumber=@existing_hdr and o.ord_editradingpartner=@partner and ((o.ord_reftype='PO' and o.ord_refnum=@pilot_id) or exists(select 1 from dbo.referencenumber r where r.ref_table='orderheader' and r.ref_tablekey=o.ord_hdrnumber and r.ref_type='PO' and r.ref_number=@pilot_id))) throw 50029,'Pilot archive identity mismatch',1;"
+      "  if exists (select 1 from dbo.dx_Archive_header where dx_importid='dx_204' and dx_trpid=@partner and (dx_sourcename=@source_prefix or left(dx_sourcename,len(@source_prefix)+1)=@source_prefix+'.') and (dx_orderhdrnumber is null or dx_orderhdrnumber<>@existing_hdr)) throw 50029,'Pilot archive belongs to another order',1;"
+    }
     "  if (@existing_hdr is null and @existing_archive_count > 0) or (@existing_hdr is not null and @existing_archive_count = 0) throw 50006, 'partial Pilot order state exists; refusing automatic repair', 1;"
     '  if @existing_hdr is not null'
     '  begin'
@@ -398,6 +455,19 @@ function New-TmwOrderCommand {
     '    return;'
     '  end;'
   ))
+  if ($Route) {
+    $sql.Add(@'
+  if exists (select 1 from dbo.orderheader o where o.ord_billto = @billto
+    and ((o.ord_reftype = 'PO' and o.ord_refnum = @pilot_id)
+      or exists (select 1 from dbo.referencenumber r where r.ref_table = 'orderheader'
+        and r.ref_tablekey = o.ord_hdrnumber and r.ref_type = 'PO' and r.ref_number = @pilot_id)))
+  begin
+    if @commit = 1 commit transaction; else rollback transaction;
+    select cast(1 as bit) ok, 'DUPLICATE' action, @pilot_id pilot_order_id, @billto billto;
+    return;
+  end;
+'@)
+  }
   $sql.AddRange([string[]]@(
     "  declare @mv int = 0, @ret int = 1, @ordnum varchar(12) = '', @stop_number int = 0, @freight_number int = 0;"
     "  declare @validate char(1) = 'N', @carrier varchar(8) = '', @dispatch_status varchar(6) = '', @leg_type varchar(6) = '';"
@@ -449,7 +519,7 @@ function New-TmwOrderCommand {
   }
 
   $sql.AddRange([string[]]@(
-    "  exec @ret = dbo.dx_create_order_from_stops @validate output, @mv, '', @billto, @source_date, 'DX', @billto, 'Y', @division, '', '', '', 0, 'PO', @pilot_id, @remark, 'T', 0, '', 0, 0, '', '', 0, 0, 'PP', '', 'N', @carrier output, @dispatch_status output, @leg_type output, 'N', 10, @partner, @supplier, @ordnum output;"
+    "  exec @ret = dbo.dx_create_order_from_stops @validate output, @mv, '', $orderByArg, @source_date, 'DX', @billto, 'Y', @division, '', '', '', 0, 'PO', @pilot_id, @remark, 'T', 0, '', 0, 0, '', '', 0, 0, 'PP', '', 'N', @carrier output, @dispatch_status output, @leg_type output, 'N', 10, @partner, @supplier, @ordnum output;"
     "  if @ret < 1 or nullif(rtrim(@ordnum), '') is null throw 50012, 'dx_create_order_from_stops failed', 1;"
     '  declare @order_hdrnumber int; select @order_hdrnumber = ord_hdrnumber from dbo.orderheader where ord_number = @ordnum;'
     "  if @order_hdrnumber is null throw 50013, 'created TMW order could not be resolved', 1;"
@@ -485,7 +555,7 @@ function New-TmwOrderCommand {
   $sql.AddRange([string[]]@(
     "  if exists (select 1 from @scope x join dbo.freightdetail f on f.fgt_number = x.freight_number where rtrim(isnull(f.fgt_supplier, 'UNKNOWN')) <> 'UNKNOWN') throw 50024, 'Pilot supplier must remain UNKNOWN for DX mapping', 1;"
     "  if (select count(1) from dbo.stops s left join dbo.city c on c.cty_code = s.stp_city where s.ord_hdrnumber = @order_hdrnumber and nullif(rtrim(s.cmp_name), '') is not null and (rtrim(s.cmp_name) in ('NO TERMINAL', 'NO LOCATION') or (c.cty_code is not null and nullif(rtrim(s.stp_address), '') is not null and nullif(rtrim(s.stp_state), '') is not null and nullif(rtrim(s.stp_zipcode), '') is not null)) and s.stp_departuredate > s.stp_arrivaldate and s.stp_schdtlatest = s.stp_departuredate and ((s.stp_event = 'LUL' and rtrim(s.stp_timewindow) = 'Custom') or (s.stp_event = 'LLD' and nullif(rtrim(s.stp_timewindow), '') is null))) <> $stopCount throw 50022, 'created order has incomplete display stops or delivery windows', 1;"
-    "  update dbo.orderheader set ord_revtype1 = @division, ord_booked_revtype1 = @division where ord_hdrnumber = @order_hdrnumber;"
+    "  update dbo.orderheader set ord_revtype1 = @division, ord_booked_revtype1 = @division$rev2Set where ord_hdrnumber = @order_hdrnumber;"
     "  if @@rowcount <> 1 throw 50023, 'could not route Pilot order to its division', 1;"
     "  exec @ret = dbo.dx_add_refnumber_to_order @ordnum, 'SCA', @scac;"
     "  if @ret < 1 throw 50018, 'dx_add_refnumber_to_order failed for the SCAC', 1;"
@@ -538,16 +608,19 @@ function Invoke-TmwOrder {
     [string]$ConnectionString,
     [switch]$Commit
   )
-  $commandPlan = New-TmwOrderCommand $PilotOrder $Cfg -Commit:$Commit
   if (-not $ConnectionString) { throw 'TMW connection string is required.' }
 
   $connection = [System.Data.SqlClient.SqlConnection]::new($ConnectionString)
   $command = $connection.CreateCommand()
-  $command.CommandText = $commandPlan.sql
   $command.CommandTimeout = [int](Get-TmwValue $Cfg 'tmw' 'command_timeout_seconds' 120)
-  foreach ($definition in $commandPlan.parameters) { Add-TmwSqlParameter $command $definition }
   try {
     $connection.Open()
+    $route = if ($true -eq (Get-TmwValue $Cfg 'create' 'consignee_profile' $false)) {
+      Get-TmwDeliveryRoute $PilotOrder $connection
+    }
+    $commandPlan = New-TmwOrderCommand $PilotOrder $Cfg -Commit:$Commit -Route $route
+    $command.CommandText = $commandPlan.sql
+    foreach ($definition in $commandPlan.parameters) { Add-TmwSqlParameter $command $definition }
     $reader = $command.ExecuteReader()
     try {
       $result = $null

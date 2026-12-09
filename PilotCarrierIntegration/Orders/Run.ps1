@@ -35,6 +35,10 @@ function Send-PilotOrderPlan {
   $results = @(Write-TmwOrders -Orders $orders -Cfg $cfg -ConnectionString $cfg.tmw.connection_string -Commit:$commit)
   $byId = @{}; foreach ($order in $orders) { $byId[[string]$order.pilotOrderId] = $order }
   foreach ($result in $results) {
+    if ($result.action -eq 'DUPLICATE') {
+      Write-Log "Held   : PO $($result.pilot_order_id) already exists for bill-to $($result.billto); no document filed"
+      continue
+    }
     # the record is kept either way. a CREATED or UPDATED order was built from it with these reference
     # rows; EXISTS and CHANGED left TMW as it was, so the rows TMW holds are the ones already kept
     $order = $byId[[string]$result.pilot_order_id]
