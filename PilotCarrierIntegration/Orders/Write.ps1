@@ -398,7 +398,11 @@ function New-TmwOrderCommand {
     "  select top (1) @existing_archive = dx_Archive_header_id, @existing_source_name = dx_sourcename from dbo.dx_Archive_header where dx_importid = 'dx_204' and dx_trpid = @partner and (dx_sourcename = @source_prefix or left(dx_sourcename, len(@source_prefix) + 1) = @source_prefix + '.') order by dx_Archive_header_id desc;"
     if ($Route) {
       "  if @existing_archive is not null select @existing_hdr = dx_orderhdrnumber from dbo.dx_Archive_header where dx_Archive_header_id = @existing_archive;"
-      "  if @existing_archive is null and @existing_hdr is not null throw 50006,'partner order without archive: verify manually',1;"
+      "  if @existing_archive is null and @existing_hdr is not null"
+      "  begin"
+      "    if exists (select 1 from dbo.orderheader o where o.ord_editradingpartner=@partner and o.ord_order_source='EDI' and o.ord_bookedby='DX' and ((o.ord_reftype='PO' and o.ord_refnum=@pilot_id) or exists(select 1 from dbo.referencenumber r where r.ref_table='orderheader' and r.ref_tablekey=o.ord_hdrnumber and r.ref_type='PO' and r.ref_number=@pilot_id))) throw 50006,'EDI order without archive: verify manually',1;"
+      "    set @existing_hdr = null;"
+      "  end;"
       "  if @existing_archive is not null and not exists (select 1 from dbo.orderheader o where o.ord_hdrnumber=@existing_hdr and o.ord_editradingpartner=@partner and ((o.ord_reftype='PO' and o.ord_refnum=@pilot_id) or exists(select 1 from dbo.referencenumber r where r.ref_table='orderheader' and r.ref_tablekey=o.ord_hdrnumber and r.ref_type='PO' and r.ref_number=@pilot_id))) throw 50029,'Pilot archive identity mismatch',1;"
       "  if exists (select 1 from dbo.dx_Archive_header where dx_importid='dx_204' and dx_trpid=@partner and (dx_sourcename=@source_prefix or left(dx_sourcename,len(@source_prefix)+1)=@source_prefix+'.') and (dx_orderhdrnumber is null or dx_orderhdrnumber<>@existing_hdr)) throw 50029,'Pilot archive belongs to another order',1;"
     }
