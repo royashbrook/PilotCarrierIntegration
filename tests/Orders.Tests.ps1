@@ -785,6 +785,21 @@ Describe 'direct TMW DataExchange staging' {
     $kept.references.terminals.'14673'.name | Should -Be 'EXAMPLE TERMINAL'
     Should -Invoke Write-Log -ParameterFilter { $Message -eq 'Changed: 10877997: changed after TMW order 10686900 went STD, not filed' }
   }
+  It 'does not mark a manually entered duplicate as an owned staged order' {
+    Mock Write-Log
+    Mock Write-TmwOrders { @([pscustomobject]@{ok=$true;action='DUPLICATE';pilot_order_id='10877997';billto='TEST'}) }
+    $dir=Join-Path $TestDrive 'manual-dupe'
+    $plan=Join-Path $dir 'plan.xml'
+    Save-PilotOrderPlan -Data @($canonical) -Options @{Path=$plan}
+    Send-PilotOrderPlan -Path $plan -Options @{Settings=@{directory=$dir;tmw=@{connection_string='unused'}}}
+    Test-Path (Join-Path $dir 'cache/10877997.json') | Should -BeFalse
+    Should -Invoke Write-Log -ParameterFilter { $Message -like 'Held *10877997*TEST*' }
+  }
+  It 'refuses a routed command for any catalog other than the test target' {
+    $other=$writeCfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $other.tmw.expected_database='other'
+    { New-TmwOrderCommand $canonical $other -Route @{billto='TEST';rev1='TEST';rev2='TEST'} } | Should -Throw '*QA only*'
+  }
   It 'retries an order until it succeeds' {
     $script:retryCount = 0
     $result = Invoke-TmwRetry -MaxAttempts 3 -DelaySeconds 0 -Operation {
