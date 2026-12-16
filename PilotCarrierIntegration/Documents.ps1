@@ -137,7 +137,8 @@ function Read-PilotCarrierDocuments {
   $rows = @(Invoke-Sqlcmd -OutputAs DataRows @query)
   $documents = @(ConvertFrom-PilotDocumentRows -Rows $rows)
   $bols = @(Get-PilotBol -Session $script:PilotDocumentSession)
-  $orders = @(Get-PilotOrder -Session $script:PilotDocumentSession -StartDate ([datetime]::Today.AddDays(-$days)) -EndDate ([datetime]::Today.AddDays(1)))
+  $today = [datetime]::Today
+  $orders = @(Read-PilotOrderRange $script:PilotDocumentSession $today.AddDays(-$days) $today.AddDays(1))
   $plan = New-PilotDocumentPlan -Documents $documents -PilotBols $bols -PilotOrders $orders
   Write-Log "Pilot  : $($documents.Count) documents, $($bols.Count) Pilot BOLs, $($orders.Count) Pilot orders, $($plan.ready.Count) ready, $($plan.skipped.Count) already on Pilot, $($plan.deferred.Count) waiting"
   foreach ($d in $plan.deferred) { Write-Log "Waiting: document $($d.ebeDocumentId): $($d.reason)" }

@@ -231,6 +231,9 @@ The feed's own query returns one row per scanned document and order reference: `
 `DocumentType`, `OrderNumber`, `BolNumber`, `PilotOrderRef` (Pilot's `dispatchOrderId`), `IndexedAt`,
 and optionally `DispatchOrderId`, `DispatchOrderItemId` and `AttachmentName`. The run adds
 `LookbackDays=<lookback_days>` to the query's variables, and reads Pilot orders over the same days.
+Both the document and order feeds split long order reads into weeks, sharing the boundary date.
+The last request can cover one extra day. Identical copies of a dispatch order count once.
+If a request fails or copies disagree, neither feed processes a partial list.
 
 - A document goes only when Pilot's BOL list has its BOL on exactly one of its orders, and that order
   has an item carrying the BOL. A single-item order matches on the order's BOL. Otherwise it waits,

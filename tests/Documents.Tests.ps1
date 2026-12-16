@@ -166,6 +166,20 @@ Describe 'a Pilot document run' {
     $log | Should -Contain 'Sent   : 5001-6002-9001 (BOL-4242-9001.pdf)'
   }
 
+  It 'keeps the full lookback and processes an order returned by both reads once' {
+    Set-Settings @{ lookback_days = 14; dry_run = $true }
+    Invoke-PilotCarrierDocuments "$job/settings.json"
+    Should -Invoke Get-PilotOrder -ModuleName PilotCarrierIntegration -Times 2 -Exactly
+    Should -Invoke Get-PilotOrder -ModuleName PilotCarrierIntegration -Times 1 -Exactly -ParameterFilter {
+      $StartDate -eq [datetime]::Today.AddDays(-14) -and $EndDate -eq [datetime]::Today.AddDays(-7)
+    }
+    Should -Invoke Get-PilotOrder -ModuleName PilotCarrierIntegration -Times 1 -Exactly -ParameterFilter {
+      $StartDate -eq [datetime]::Today.AddDays(-7) -and $EndDate -eq [datetime]::Today.AddDays(1)
+    }
+    Get-Log | Should -Contain 'Pilot  : 2 documents, 1 Pilot BOLs, 1 Pilot orders, 2 ready, 0 already on Pilot, 1 waiting'
+    Should -Invoke Set-PilotDocument -ModuleName PilotCarrierIntegration -Times 0 -Exactly
+  }
+
   It 'never uploads the same document to the same item twice' {
     Set-Settings
     Invoke-PilotCarrierDocuments "$job/settings.json"
