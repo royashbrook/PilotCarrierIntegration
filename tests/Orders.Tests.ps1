@@ -402,7 +402,9 @@ Describe 'exact configured polling window' {
     Mock Write-Log
     @(Receive-PilotOrders $futureCfg $session).pilotOrderId | Should -Be @('100', '113')
     Should -Invoke Get-Date -Times 1 -Exactly
-    Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter { $StartDate -eq $fixedNow.Date -and $EndDate -eq $fixedNow.Date.AddDays(15) }
+    Should -Invoke Get-PilotOrder -Times 2 -Exactly
+    Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter { $StartDate -eq $fixedNow.Date -and $EndDate -eq $fixedNow.Date.AddDays(7) }
+    Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter { $StartDate -eq $fixedNow.Date.AddDays(7) -and $EndDate -eq $fixedNow.Date.AddDays(15) }
     Should -Invoke Get-PilotReferenceData -Times 1 -Exactly -ParameterFilter { @($Records).dispatchOrderId -join ',' -eq '100,113' }
   }
   It 'uses the same bounds in the standalone selector' {
@@ -989,9 +991,33 @@ Describe 'the Pilot read window' {
       Mock Get-PilotOrder { @() }
       Mock Write-Log
       $null = Receive-PilotOrders ([pscustomobject]@{ poll = [pscustomobject]@{ window_days = 30; lookback_days = 7 } }) ([pscustomobject]@{}) 0
-      Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter {
-        $StartDate -eq [datetime]::Today.AddDays(-7) -and $EndDate -eq [datetime]::Today.AddDays(23)
+      Should -Invoke Get-PilotOrder -Times 5 -Exactly
+      Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter { $StartDate -eq [datetime]::Today.AddDays(-7) }
+      Should -Invoke Get-PilotOrder -Times 1 -Exactly -ParameterFilter { $EndDate -eq [datetime]::Today.AddDays(23) }
+    }
+  }
+  It 'keeps the first-seen order across overlapping ranges, including distinct items on either side' {
+    InModuleScope PilotCarrierIntegration {
+      Mock Get-PilotOrder {
+        if ($StartDate.Day -eq 1) { [pscustomobject]@{dispatchOrderId=2} }
+        [pscustomobject]@{dispatchOrderId=1}
+        if ($StartDate.Day -eq 8) { [pscustomobject]@{dispatchOrderId=3} }
       }
+      @(Read-PilotOrderRange @{} '2026-12-01' '2026-12-16').dispatchOrderId | Should -Be @(2,1,3)
+    }
+  }
+  It 'emits nothing on a later <Failure>' -ForEach @(
+    @{ Failure='conflict'; Expected='*conflicting*' }, @{ Failure='error'; Expected='*502*' }
+  ) {
+    InModuleScope PilotCarrierIntegration -Parameters @{ Failure=$Failure; Expected=$Expected } {
+      param($Failure, $Expected)
+      Mock Get-PilotOrder {
+        if ($StartDate.Day -eq 8 -and $Failure -eq 'error') { throw '502' }
+        [pscustomobject]@{dispatchOrderId=1; dispatchOrderItems=@(@{gallons=$StartDate.Day})}
+      }
+      $seen = [Collections.Generic.List[object]]::new()
+      { Read-PilotOrderRange @{} '2026-12-01' '2026-12-16' | ForEach-Object { $seen.Add($_) } } | Should -Throw $Expected
+      $seen.Count | Should -Be 0
     }
   }
 }

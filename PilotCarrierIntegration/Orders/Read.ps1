@@ -46,6 +46,30 @@ function Get-PilotIncludeStatuses($Cfg) {
   @(@(if ($Cfg.poll.include_statuses) { $Cfg.poll.include_statuses } else { 2 }) | ForEach-Object { [int]$_ })
 }
 
+function Read-PilotOrderRange($Session, [datetime]$StartDate, [datetime]$EndDate) {
+  $ErrorActionPreference = 'Stop'
+  $seen = @{}
+  $buffer = [Collections.Generic.List[object]]::new()
+  # Share the boundary date. Keep the final day with the last week, not a separate call.
+  while ($StartDate -lt $EndDate) {
+    $until = if (($EndDate - $StartDate).Days -gt 8) { $StartDate.AddDays(7) } else { $EndDate }
+    foreach ($record in Get-PilotOrder -Session $Session -StartDate $StartDate -EndDate $until) {
+      $id = [string]$record.dispatchOrderId
+      if ($id -and $seen.ContainsKey($id)) {
+        if ((Get-PilotRecordHash $seen[$id]) -ne (Get-PilotRecordHash $record)) {
+          throw "Pilot returned conflicting copies of order $id."
+        }
+        continue
+      }
+      if ($id) { $seen[$id] = $record }
+      $buffer.Add($record)
+    }
+    $StartDate = $until
+  }
+  # Neither caller can act on a partial read.
+  $buffer
+}
+
 function Get-PilotOrderWindow {
   param($Cfg, [int]$WindowDays = 0, [datetime]$Now = (Get-Date))
   if (-not $WindowDays) { $WindowDays = if ($Cfg.poll.window_days) { [int]$Cfg.poll.window_days } else { 30 } }
@@ -95,7 +119,7 @@ function Receive-PilotOrders {
     }
   }
 
-  $records = @(Get-PilotOrder -Session $Session -StartDate $window.queryStart -EndDate $window.queryEnd)
+  $records = @(Read-PilotOrderRange $Session $window.queryStart $window.queryEnd)
   # Pilot's read has no status filter (probed 2026-09-29), so every check that needs only the order
   # itself runs here, on every order read, before anything else is read
   $include = Get-PilotIncludeStatuses $Cfg
